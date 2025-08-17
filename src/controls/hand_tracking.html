@@ -1,0 +1,464 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+    <title>3D Hand Tracking - Headless Mode (Multi-Sample Landmarks)</title>
+    <style>
+        :root { font-family: system-ui, Segoe UI, Roboto, Arial, sans-serif; }
+        body { margin:0; background:#0b0f17; color:#edf2f4; min-height:100vh; padding:20px; }
+        .container { max-width:1200px; margin:0 auto; }
+        header { padding:16px 0; display:flex; gap:16px; align-items:center; flex-wrap:wrap; background:rgba(17,24,38,.8); backdrop-filter:blur(10px); border-radius:12px; margin-bottom:24px; padding:20px; }
+        .pill { background:#111826; border:1px solid #273142; border-radius:10px; padding:8px 12px; }
+        #controls { display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+        #main-panel { display:grid; grid-template-columns:1fr 1fr; gap:24px; margin-bottom:24px; }
+        .panel { background:#111826; border:1px solid #273142; border-radius:12px; padding:24px; }
+        .panel h2 { margin:0 0 16px 0; color:#60a5fa; font-size:1.5rem; }
+        #landmarks-list { margin:16px 0 0; padding:0; list-style:none; max-height:400px; overflow-y:auto; }
+        #landmarks-list li { margin:12px 0; padding:16px; background:rgba(37,99,235,.1); border-radius:8px; border-left:4px solid #2563eb; position:relative; }
+        .landmark-name { font-weight:bold; font-size:1.1rem; color:#93c5fd; }
+        .landmark-details { margin-top:8px; font-size:.9rem; color:#d1d5db; }
+        .remove-btn { position:absolute; top:12px; right:12px; background:#dc2626; color:white; border:none; padding:6px 12px; border-radius:6px; cursor:pointer; font-size:12px; transition:background .2s; }
+        .remove-btn:hover { background:#b91c1c; }
+        button { background:linear-gradient(135deg,#2563eb,#1d4ed8); border:none; color:white; padding:10px 14px; border-radius:8px; cursor:pointer; font-weight:500; font-size:14px; transition:all .2s ease; }
+        button:hover { background:linear-gradient(135deg,#1d4ed8,#1e40af); transform:translateY(-1px); }
+        button:disabled { opacity:.6; cursor:not-allowed; transform:none; }
+        .btn-ghost { background:transparent; border:1px solid #273142; }
+        input[type="range"] { vertical-align:middle; accent-color:#2563eb; width:120px; }
+        code { background:#0f172a; padding:6px 12px; border-radius:6px; border:1px solid #273142; font-family:'Courier New', monospace; font-size:14px; }
+        .status-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(200px,1fr)); gap:16px; margin-top:16px; }
+        .status-item { display:flex; flex-direction:column; gap:8px; padding:16px; background:rgba(16,185,129,.1); border-radius:8px; border:1px solid rgba(16,185,129,.2); }
+        .status-label { font-weight:500; color:#a3a3a3; font-size:13px; text-transform:uppercase; letter-spacing:.5px; }
+        .status-value { font-size:16px; font-weight:600; }
+        .vector-display { background:#0f172a; border:2px solid #2563eb; border-radius:8px; padding:20px; text-align:center; margin:16px 0; }
+        .vector-display .vector-label { color:#60a5fa; font-size:14px; margin-bottom:8px; }
+        .vector-display .vector-value { font-family:'Courier New', monospace; font-size:18px; font-weight:bold; color:#93c5fd; }
+        .gesture-indicator { display:inline-block; width:12px; height:12px; border-radius:50%; margin-left:8px; }
+        .gesture-active { background:#10b981; box-shadow:0 0 8px rgba(16,185,129,.5); }
+        .gesture-inactive { background:#374151; }
+        .empty-state { text-align:center; padding:40px 20px; color:#6b7280; font-style:italic; }
+        #video { position:absolute; left:-9999px; width:1px; height:1px; opacity:0; }
+        .lm-row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+        .lm-input { flex:1 1 240px; min-width:200px; padding:8px 10px; border-radius:8px; border:1px solid #273142; background:#0f172a; color:#e5e7eb; }
+        .save-name-btn { background:#10b981; }
+        .save-name-btn:hover { filter:brightness(1.05); }
+        @media (max-width:768px){ #main-panel{ grid-template-columns:1fr; } .status-grid{ grid-template-columns:1fr; } }
+    </style>
+</head>
+<body>
+<div class="container">
+    <header>
+        <div class="pill"><strong>🎯 3D Hand Tracking</strong> - Headless Mode with Multi-Sample Landmarks</div>
+        <div id="controls">
+            <button id="addBtn" title="Add a new landmark with current direction">➕ Add Landmark</button>
+            <button id="clearBtn" title="Clear all landmarks">🗑️ Clear All</button>
+            <label class="pill">
+                Threshold:
+                <input id="threshold" type="range" min="5" max="30" step="1" value="20" />
+                <span id="thresholdValue">20°</span> <!-- CHANGED: reflect actual slider value -->
+            </label>
+        </div>
+    </header>
+
+    <div id="main-panel">
+        <section class="panel">
+            <h2>📊 Live Status</h2>
+            <div class="vector-display">
+                <div class="vector-label">Current Pointing Direction</div>
+                <div class="vector-value" id="pointing-vector">[?, ?, ?]</div>
+            </div>
+            <div class="status-grid">
+                <div class="status-item">
+                    <div class="status-label">Hand Detection</div>
+                    <div class="status-value" id="hand-status">❌ Not Detected</div>
+                </div>
+                <div class="status-item">
+                    <div class="status-label">Hold-to-Select</div>
+                    <div class="status-value" id="hold-status">❌ Inactive <span class="gesture-indicator gesture-inactive"></span></div>
+                </div>
+                <div class="status-item">
+                    <div class="status-label">Landmarks Count</div>
+                    <div class="status-value" id="landmark-count">0</div>
+                </div>
+                <div class="status-item">
+                    <div class="status-label">System Status</div>
+                    <div class="status-value" id="system-status">Initializing...</div>
+                </div>
+            </div>
+        </section>
+
+        <section class="panel">
+            <h2>📍 Saved Landmarks</h2>
+            <div style="color:#9ca3af; font-size:14px; margin-bottom:16px;">
+                Point and click “Add Landmark” to start. Add more samples (per landmark) from different viewpoints for better accuracy.
+            </div>
+            <ul id="landmarks-list"><div class="empty-state">No landmarks saved yet</div></ul>
+        </section>
+    </div>
+</div>
+
+<video id="video" playsinline autoplay muted></video>
+
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+
+<script>
+async function notifyParent(evt) {
+  try {
+    if (typeof window.sendEventToParent === 'function') {
+      await window.sendEventToParent(evt);
+      return;
+    }
+  } catch (_) {}
+}
+
+(() => {
+    const video = document.getElementById('video');
+    const addBtn = document.getElementById('addBtn');
+    const clearBtn = document.getElementById('clearBtn');
+    const landmarksList = document.getElementById('landmarks-list');
+    const pointingVector = document.getElementById('pointing-vector');
+    const handStatus = document.getElementById('hand-status');
+    const holdStatus = document.getElementById('hold-status');
+    const systemStatus = document.getElementById('system-status');
+    const landmarkCount = document.getElementById('landmark-count');
+    const thresholdInput = document.getElementById('threshold');
+    const thresholdValue = document.getElementById('thresholdValue');
+
+    let currentHand = null;
+    let currentPointingDirection = null;
+
+    // CHANGED: structure supports multiple samples per landmark
+    let landmarks = []; // [{id, name, samples:[vec...], meanDirection:[x,y,z], spreadDeg:number, timestamp}]
+    let landmarkCounter = 1;
+
+    const HOLD_MS = 2000;
+    let holdTargetId = null;
+    let holdStart = 0;
+    let holdFired = false;
+    let lastAngle = null;
+
+    // ---------- Math utils ----------
+    const subtract = (a,b) => [a[0]-b[0], a[1]-b[1], a[2]-b[2]];
+    const dotProduct = (a,b) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
+    const magnitude = (v) => Math.sqrt(v[0]*v[0] + v[1]*v[1] + v[2]*v[2]);
+    const normalize = (v) => { const m = magnitude(v) || 1; return [v[0]/m, v[1]/m, v[2]/m]; };
+    const clamp = (x, min, max) => Math.min(max, Math.max(min, x));
+    const angleBetweenVectors = (u,v) => Math.acos(clamp(dotProduct(u,v), -1, 1))*180/Math.PI;
+    const meanVector = (vectors) => {
+        const s = vectors.reduce((acc, v) => [acc[0]+v[0], acc[1]+v[1], acc[2]+v[2]], [0,0,0]);
+        return normalize(s);
+    };
+    const averageAngularDeviation = (vectors, meanDir) => {
+        if (vectors.length === 0) return 0;
+        const sum = vectors.reduce((acc, v) => acc + angleBetweenVectors(v, meanDir), 0);
+        return sum / vectors.length; // degrees
+    };
+    const formatVector = (v) => `[${v[0].toFixed(3)}, ${v[1].toFixed(3)}, ${v[2].toFixed(3)}]`;
+
+    const updateSystemStatus = (msg) => { systemStatus.textContent = msg; };
+    const landmarkToVector = (lm) => [lm.x, lm.y, lm.z];
+    const calculatePointingDirection = (lms) => {
+        const indexMcp = landmarkToVector(lms[5]);
+        const indexTip = landmarkToVector(lms[8]);
+        return normalize(subtract(indexTip, indexMcp));
+    };
+
+    // ---------- Landmark helpers (NEW) ----------
+    function recomputeStats(lm) {
+        lm.meanDirection = meanVector(lm.samples);
+        lm.spreadDeg = averageAngularDeviation(lm.samples, lm.meanDirection); // lower is tighter
+        return lm;
+    }
+
+    function addSampleToLandmark(id, vec) {
+        const lm = landmarks.find(l => l.id === id);
+        if (!lm) return;
+
+        // basic outlier guard: ignore samples far from current mean (if we have a mean)
+        if (lm.samples.length >= 3) {
+            const ang = angleBetweenVectors(vec, lm.meanDirection);
+            if (ang > Math.max(45, lm.spreadDeg * 3)) { // reject clear mismatches
+                updateSystemStatus(`Ignored outlier sample for "${lm.name}" (${ang.toFixed(1)}°)`);
+                return;
+            }
+        }
+        lm.samples.push(vec);
+        recomputeStats(lm);
+        updateLandmarksList();
+    }
+
+    function createLandmark(name, vec) {
+        const lm = {
+            id: landmarkCounter++,
+            name,
+            samples: [vec],
+            meanDirection: vec.slice(),
+            spreadDeg: 0,
+            timestamp: new Date().toLocaleTimeString()
+        };
+        landmarks.push(lm);
+        return lm;
+    }
+
+    // Match against per-landmark mean direction with adaptive threshold
+    function findClosestLandmark(targetDirection, userThresholdDeg) {
+        if (landmarks.length === 0) return null;
+        let best = null, bestAngle = Infinity;
+        for (const lm of landmarks) {
+            const ang = angleBetweenVectors(targetDirection, lm.meanDirection);
+            const effectiveThreshold = Math.max(userThresholdDeg, Math.min(30, lm.spreadDeg + 8)); // adaptive
+            if (ang <= effectiveThreshold && ang < bestAngle) {
+                best = { ...lm, angle: ang, effectiveThreshold };
+                bestAngle = ang;
+            }
+        }
+        return best;
+    }
+
+    function updateLandmarksList() {
+        const isEmpty = landmarks.length === 0;
+        if (isEmpty) {
+            landmarksList.innerHTML = '<div class="empty-state">No landmarks saved yet</div>';
+        } else {
+            landmarksList.innerHTML = '';
+            landmarks.forEach((lm) => {
+                const li = document.createElement('li');
+                li.innerHTML = `
+                    <div class="lm-row" style="margin-bottom:8px;">
+                        <span class="landmark-name" title="Internal ID #${lm.id}">🧭</span>
+                        <input id="lm-name-${lm.id}" class="lm-input" type="text" value="${lm.name}" placeholder="Landmark name"/>
+                        <button class="save-name-btn" onclick="saveLandmarkName(${lm.id})">Save</button>
+                        <button class="btn-ghost" ${!currentPointingDirection ? 'disabled' : ''} onclick="addSample(${lm.id})">➕ Sample</button>
+                    </div>
+                    <div class="landmark-details">
+                        Mean: <code>${formatVector(lm.meanDirection)}</code><br/>
+                        Samples: <strong>${lm.samples.length}</strong> • Spread: <strong>${lm.spreadDeg.toFixed(1)}°</strong><br/>
+                        <small>Created: ${lm.timestamp}</small>
+                    </div>
+                    <button class="remove-btn" onclick="removeLandmark(${lm.id})">Remove</button>
+                `;
+                landmarksList.appendChild(li);
+
+                const inputEl = li.querySelector(`#lm-name-${lm.id}`);
+                inputEl.addEventListener('keydown', (e) => {
+                    if (e.key === 'Enter') {
+                        e.preventDefault();
+                        window.saveLandmarkName(lm.id);
+                    }
+                });
+                inputEl.addEventListener('blur', () => window.saveLandmarkName(lm.id));
+            });
+        }
+        landmarkCount.textContent = landmarks.length;
+    }
+
+    function updatePointingDisplay() {
+        if (currentPointingDirection) {
+            pointingVector.textContent = formatVector(currentPointingDirection);
+            pointingVector.style.color = '#10b981';
+        } else {
+            pointingVector.textContent = '[?, ?, ?]';
+            pointingVector.style.color = '#6b7280';
+        }
+    }
+
+    function updateHoldDisplay({ active, name, elapsedMs, targetReached, angle }) {
+        const indicatorClass = active ? 'gesture-active' : 'gesture-inactive';
+        const indicator = `<span class="gesture-indicator ${indicatorClass}"></span>`;
+        if (!active) {
+            holdStatus.innerHTML = `❌ Inactive ${indicator}`;
+            return;
+        }
+        const secs = (elapsedMs/1000).toFixed(1);
+        const angleTxt = typeof angle === 'number' ? ` • ${angle.toFixed(1)}°` : '';
+        if (targetReached) {
+            holdStatus.innerHTML = `✅ Selected "${name}" ${indicator}`;
+        } else {
+            holdStatus.innerHTML = `⏱️ Holding "${name}": ${secs}s / ${(HOLD_MS/1000).toFixed(0)}s${angleTxt} ${indicator}`;
+        }
+    }
+
+    // ---------- MediaPipe Hands ----------
+    const hands = new window.Hands({
+        locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+    });
+    hands.setOptions({
+        maxNumHands: 1,
+        modelComplexity: 0,
+        minDetectionConfidence: 0.6,
+        minTrackingConfidence: 0.4
+    });
+
+    hands.onResults((results) => {
+        const hasHand = results.multiHandLandmarks && results.multiHandLandmarks.length > 0;
+
+        if (hasHand) {
+            currentHand = results.multiHandLandmarks[0];
+            currentPointingDirection = calculatePointingDirection(currentHand);
+
+            handStatus.innerHTML = '✅ <span style="color:#10b981;">Detected</span>';
+            updatePointingDisplay();
+
+            const thresholdDeg = Number(thresholdInput.value);
+            const closest = findClosestLandmark(currentPointingDirection, thresholdDeg);
+            const now = performance.now();
+
+            if (closest) {
+                lastAngle = closest.angle;
+
+                if (holdTargetId !== closest.id) {
+                    holdTargetId = closest.id;
+                    holdStart = now;
+                    holdFired = false;
+                }
+
+                const elapsed = now - holdStart;
+
+                if (!holdFired && elapsed >= HOLD_MS) {
+                    holdFired = true;
+                    updateHoldDisplay({ active:true, name:closest.name, elapsedMs:elapsed, targetReached:true, angle:closest.angle });
+
+                    notifyParent({
+                        type: 'landmark-selected',
+                        id: closest.id,
+                        name: closest.name,
+                        angle: Number(closest.angle.toFixed(2)),
+                        thresholdDeg: Number(thresholdDeg),
+                        heldSeconds: +(elapsed / 1000).toFixed(2),
+                        ts: Date.now()
+                    });
+
+                } else {
+                    updateHoldDisplay({ active:true, name:closest.name, elapsedMs:elapsed, targetReached:false, angle:closest.angle });
+                }
+            } else {
+                holdTargetId = null;
+                holdStart = 0;
+                holdFired = false;
+                lastAngle = null;
+                updateHoldDisplay({ active:false });
+            }
+
+            updateSystemStatus('Tracking');
+        } else {
+            currentHand = null;
+            currentPointingDirection = null;
+
+            holdTargetId = null;
+            holdStart = 0;
+            holdFired = false;
+            lastAngle = null;
+
+            handStatus.innerHTML = '❌ <span style="color:#ef4444;">Not Detected</span>';
+            updatePointingDisplay();
+            updateHoldDisplay({ active:false });
+            updateSystemStatus('Show hand to camera');
+        }
+    });
+
+    async function initializeCamera() {
+        try {
+            const stream = await navigator.mediaDevices.getUserMedia({
+                video: { facingMode:'user', width:320, height:240 }
+            });
+            video.srcObject = stream;
+            await video.play();
+
+            const camera = new window.Camera(video, {
+                onFrame: async () => { await hands.send({ image: video }); },
+                width: 320,
+                height: 240
+            });
+            camera.start();
+            updateSystemStatus('Camera active');
+        } catch (err) {
+            console.error('Camera initialization failed:', err);
+            updateSystemStatus('Camera error');
+        }
+    }
+
+    // ---------- UI events ----------
+    addBtn.addEventListener('click', () => {
+        if (!currentPointingDirection) return;
+
+        const defaultName = `Landmark ${landmarkCounter}`;
+        const name = (prompt('Name this landmark (or use an existing name to append a sample):', defaultName) || defaultName).trim() || defaultName;
+
+        // If a landmark with same (case-insensitive) name exists, offer to append a sample
+        const existing = landmarks.find(l => l.name.toLowerCase() === name.toLowerCase());
+        if (existing) {
+            if (confirm(`"${existing.name}" exists. Add current direction as a new sample?`)) {
+                addSampleToLandmark(existing.id, currentPointingDirection.slice());
+                updateLandmarksList();
+                return;
+            }
+        }
+
+        createLandmark(name, currentPointingDirection.slice());
+        updateLandmarksList();
+    });
+
+    clearBtn.addEventListener('click', () => {
+        if (landmarks.length === 0) return;
+        if (confirm('Clear all landmarks?')) {
+            landmarks = [];
+            updateLandmarksList();
+            holdTargetId = null;
+            holdStart = 0;
+            holdFired = false;
+            updateHoldDisplay({ active:false });
+        }
+    });
+
+    // Keep pill in sync with slider
+    thresholdInput.addEventListener('input', () => {
+        thresholdValue.textContent = `${thresholdInput.value}°`;
+        if (holdTargetId !== null) {
+            holdStart = performance.now();
+            holdFired = false;
+        }
+    });
+
+    // ---------- Global helpers for inline actions ----------
+    window.removeLandmark = (id) => {
+        landmarks = landmarks.filter(lm => lm.id !== id);
+        updateLandmarksList();
+        if (holdTargetId === id) {
+            holdTargetId = null;
+            holdStart = 0;
+            holdFired = false;
+            updateHoldDisplay({ active:false });
+        }
+    };
+
+    window.saveLandmarkName = (id) => {
+        const input = document.getElementById(`lm-name-${id}`);
+        if (!input) return;
+        const newName = (input.value || '').trim();
+        const idx = landmarks.findIndex(l => l.id === id);
+        if (idx >= 0 && newName) {
+            landmarks[idx] = { ...landmarks[idx], name: newName };
+            updateLandmarksList();
+            if (holdTargetId === id && holdStart > 0 && !holdFired) {
+                updateHoldDisplay({ active:true, name:newName, elapsedMs:performance.now() - holdStart, targetReached:false, angle:lastAngle });
+            }
+        }
+    };
+
+    // NEW: add sample button handler
+    window.addSample = (id) => {
+        if (!currentPointingDirection) return;
+        addSampleToLandmark(id, currentPointingDirection.slice());
+        updateSystemStatus(`Added sample to "${landmarks.find(l=>l.id===id)?.name ?? id}"`);
+    };
+
+    // Init
+    updateLandmarksList();
+    thresholdValue.textContent = `${thresholdInput.value}°`; // CHANGED
+    initializeCamera();
+})();
+</script>
+</body>
+</html>
